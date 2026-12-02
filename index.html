@@ -1,0 +1,2310 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+    <title>SwiftDrop VN — Chia sẻ file P2P Android & Windows</title>
+    <!-- Tải Tailwind CSS qua CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tải PeerJS cho WebRTC DataChannel P2P -->
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- Tải QRCode.js tạo mã QR -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <!-- Tải jsQR hỗ trợ quét QR bằng camera -->
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+    <!-- Tải JSZip hỗ trợ nén .ZIP nhiều file / thư mục -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <!-- Tải Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script>
+        // Cấu hình Tailwind CSS hỗ trợ Dark Mode qua class và font Inter
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif']
+                    }
+                }
+            }
+        };
+    </script>
+    <style>
+        /* Hiệu ứng vòng sóng radar quét thiết bị xung quanh */
+        @keyframes radarPulse {
+            0% {
+                transform: scale(0.92);
+                opacity: 0.72;
+            }
+            70% {
+                transform: scale(1.35);
+                opacity: 0;
+            }
+            100% {
+                transform: scale(1.35);
+                opacity: 0;
+            }
+        }
+        .radar-ring {
+            animation: radarPulse 2.4s infinite ease-out;
+            will-change: transform, opacity;
+        }
+        /* Tối ưu thao tác chạm trên thiết bị cảm ứng Android */
+        button, [role="button"], input, select, textarea {
+            touch-action: manipulation;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen font-sans transition-colors antialiased selection:bg-blue-600 selection:text-white">
+    <div id="app-shell" class="max-w-6xl mx-auto px-3 sm:px-5 py-4 sm:py-6 flex flex-col gap-4 sm:gap-5">
+        <!-- Thanh điều hướng & trạng thái kết nối -->
+        <header class="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:px-5 sm:py-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-11 h-11 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <i data-lucide="send" class="w-5 h-5"></i>
+                </div>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h1 class="font-bold text-base sm:text-lg leading-tight">SwiftDrop VN</h1>
+                        <span id="transport-mode-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Đang kết nối</span>
+                    </div>
+                    <p id="connection-status-text" class="text-xs text-slate-500 dark:text-slate-400 truncate">Đang khởi tạo kênh truyền P2P...</p>
+                </div>
+            </div>
+
+            <!-- Nhóm nút điều khiển nhanh (vùng chạm tối thiểu >= 40px) -->
+            <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-start sm:justify-end">
+                <button type="button" id="btn-sim-radar" onclick="toggleSimulatedNearby()" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 active:scale-[0.99] text-xs font-semibold flex items-center gap-1.5 transition">
+                    <i data-lucide="cpu" class="w-4 h-4 text-blue-500 shrink-0"></i>
+                    <span id="sim-radar-label">Quét mẫu: Tắt</span>
+                </button>
+                <button type="button" id="btn-stealth-mode" onclick="toggleStealthMode()" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-purple-500/15 active:scale-[0.99] text-xs font-semibold flex items-center gap-1.5 transition">
+                    <i id="stealth-icon" data-lucide="eye" class="w-4 h-4 text-purple-500 shrink-0"></i>
+                    <span id="stealth-label">Ẩn khỏi Radar: Tắt</span>
+                </button>
+                <button type="button" onclick="openIceModal()" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-cyan-500/15 active:scale-[0.99] text-xs font-semibold flex items-center gap-1.5 transition">
+                    <i data-lucide="network" class="w-4 h-4 text-cyan-500 shrink-0"></i>
+                    <span>STUN/TURN</span>
+                </button>
+                <button type="button" onclick="openModal('log-modal')" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 active:scale-[0.99] text-xs font-semibold flex items-center gap-1.5 transition">
+                    <i data-lucide="scroll-text" class="w-4 h-4 text-indigo-500 shrink-0"></i>
+                    <span>Nhật ký</span>
+                </button>
+                <button type="button" onclick="toggleTheme()" class="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/15 flex items-center justify-center transition" title="Đổi giao diện sáng/tối">
+                    <i data-lucide="sun-moon" class="w-4 h-4 text-amber-500"></i>
+                </button>
+            </div>
+        </header>
+
+        <!-- Khu vực Danh tính thiết bị & Kết nối thủ công / QR / Mã PIN -->
+        <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- Thẻ Danh tính thiết bị -->
+            <div class="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-3">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Danh tính thiết bị</span>
+                        <span id="platform-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400">Web</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 text-xs font-mono bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl">
+                        <span class="text-slate-400">ID:</span>
+                        <strong id="my-peer-id" class="text-blue-600 dark:text-blue-400">VN-....</strong>
+                        <button type="button" onclick="copyText(myPeerId)" class="text-slate-400 hover:text-blue-500 ml-1 p-0.5" title="Sao chép mã ID">
+                            <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="device-name-display-row" class="flex items-center justify-between gap-2 pt-1">
+                    <span id="my-device-name-text" class="font-bold text-base sm:text-lg truncate">Đang tải...</span>
+                    <button type="button" onclick="startEditDeviceName()" class="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 text-xs font-semibold flex items-center gap-1.5 shrink-0 transition">
+                        <i data-lucide="pencil" class="w-3.5 h-3.5 text-blue-500"></i>
+                        <span>Đổi tên</span>
+                    </button>
+                </div>
+
+                <div id="device-name-edit-row" class="hidden items-center gap-2 pt-1">
+                    <input type="text" id="device-name-input" maxlength="40" onkeydown="if(event.key==='Enter')saveCustomDeviceName();if(event.key==='Escape')cancelEditDeviceName();" class="min-h-[40px] flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="VD: Windows PC Văn Phòng, Galaxy S24...">
+                    <button type="button" onclick="saveCustomDeviceName()" class="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shrink-0">Lưu</button>
+                    <button type="button" onclick="cancelEditDeviceName()" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-xs font-medium shrink-0">Hủy</button>
+                </div>
+            </div>
+
+            <!-- Thẻ Kết nối thủ công, Quét QR, Hiện QR & Mã PIN -->
+            <div class="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-3">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Kết nối ID / QR & Mã PIN</span>
+                    <div class="flex items-center gap-2">
+                        <label class="min-h-[34px] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-xl">
+                            <input type="checkbox" id="toggle-require-pin" onchange="toggleRequirePin(this.checked)" class="w-4 h-4 rounded border-slate-400 text-amber-600">
+                            <span>Bật PIN</span>
+                        </label>
+                        <input type="text" id="my-pairing-pin-input" maxlength="6" oninput="updateMyPairingPin(this.value)" placeholder="PIN (4-6 số)" class="min-h-[34px] w-28 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1 text-xs font-mono text-center focus:outline-none focus:ring-2 focus:ring-amber-500">
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-2 pt-1">
+                    <input type="text" id="manual-peer-id-input" onkeydown="if(event.key==='Enter')connectManualPeer();" placeholder="Nhập mã ID thiết bị (VD: VN-4821)" class="min-h-[42px] flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <button type="button" onclick="connectManualPeer()" class="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shrink-0 transition">Kết nối</button>
+                    <button type="button" onclick="openQrScannerModal()" class="min-h-[42px] min-w-[42px] p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/15 flex items-center justify-center shrink-0 transition" title="Quét mã QR bằng camera">
+                        <i data-lucide="scan-line" class="w-4 h-4 text-emerald-500"></i>
+                    </button>
+                    <button type="button" onclick="openQrModal()" class="min-h-[42px] min-w-[42px] p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 flex items-center justify-center shrink-0 transition" title="Hiện mã QR của tôi">
+                        <i data-lucide="qr-code" class="w-4 h-4 text-blue-500"></i>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Radar quét thiết bị xung quanh real-time -->
+        <section class="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-3">
+                    <div class="relative w-9 h-9 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0">
+                        <span class="radar-ring absolute inset-0 rounded-full border border-blue-500/60 pointer-events-none"></span>
+                        <i data-lucide="radar" class="w-4 h-4 relative z-10"></i>
+                    </div>
+                    <div>
+                        <h2 class="font-bold text-sm sm:text-base">Thiết bị xung quanh (Radar)</h2>
+                        <p class="text-xs text-slate-400">Tự động phát hiện thiết bị Android & Windows đang mở SwiftDrop VN gần bạn</p>
+                    </div>
+                </div>
+
+                <button type="button" onclick="triggerManualRadarPulse()" class="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 text-xs font-semibold flex items-center gap-1.5 transition">
+                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-blue-500"></i>
+                    <span>Quét lại</span>
+                </button>
+            </div>
+
+            <div id="nearby-devices-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div id="empty-radar-state" class="col-span-full py-6 px-4 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-center space-y-1">
+                    <p class="text-xs font-medium text-slate-500 dark:text-slate-400">Chưa tìm thấy thiết bị nào ở gần.</p>
+                    <p class="text-[11px] text-slate-400">Mở SwiftDrop VN trên thiết bị Android/Windows khác, kết nối bằng mã ID/QR, hoặc bật "Quét mẫu" ở thanh trên để thử nghiệm.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Danh sách thiết bị đã ghép đôi -->
+        <section class="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-bold text-sm sm:text-base flex items-center gap-2">
+                    <i data-lucide="link" class="w-4 h-4 text-emerald-500"></i>
+                    <span>Thiết bị đã ghép đôi (<span id="connected-count">0</span>)</span>
+                </h2>
+                <span id="selected-peer-indicator" class="text-xs font-medium text-slate-400">Chưa chọn thiết bị gửi</span>
+            </div>
+
+            <div id="connected-peers-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <p id="no-peers-placeholder" class="col-span-full text-xs text-slate-400 py-4 text-center">Chưa có thiết bị nào được ghép đôi.</p>
+            </div>
+        </section>
+
+        <!-- Không gian truyền file, thư mục, camera, clipboard, tin nhắn nhanh & ghi chú chung -->
+        <section id="workspace-section" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Cột trái: Tệp, Thư mục, Camera, Clipboard & Hàng đợi -->
+            <div class="lg:col-span-7 bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="font-bold text-sm sm:text-base flex items-center gap-2">
+                        <i data-lucide="folder-sync" class="w-4 h-4 text-blue-500"></i>
+                        <span>Truyền tệp, thư mục, ảnh & Clipboard</span>
+                    </h2>
+                    <label class="min-h-[34px] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl">
+                        <input type="checkbox" id="toggle-auto-zip" checked class="w-4 h-4 rounded border-slate-400 text-blue-600">
+                        <span>Tự động nén .ZIP (nhiều file / thư mục)</span>
+                    </label>
+                </div>
+
+                <!-- Vùng kéo thả / chạm chọn file -->
+                <div id="drop-zone" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)" onclick="triggerFilePicker()" class="border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 rounded-2xl p-5 sm:p-6 text-center cursor-pointer transition bg-slate-50/70 dark:bg-slate-950/40">
+                    <div class="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-500 flex items-center justify-center mx-auto mb-2.5">
+                        <i data-lucide="upload-cloud" class="w-6 h-6"></i>
+                    </div>
+                    <p class="text-sm font-semibold">Kéo thả tệp vào đây hoặc chạm để chọn file</p>
+                    <p class="text-xs text-slate-400 mt-1">Hỗ trợ nhiều file, giữ cấu trúc thư mục, nhận diện .APK, truyền theo lô mượt cho file lớn</p>
+                </div>
+
+                <!-- Nhóm nút thao tác cảm ứng/chuột -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <button type="button" onclick="triggerFilePicker()" class="min-h-[44px] px-3 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="file-plus-2" class="w-4 h-4 shrink-0"></i>
+                        <span>Chọn file</span>
+                    </button>
+                    <button type="button" onclick="triggerFolderPicker()" class="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 active:scale-[0.99] text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="folder-up" class="w-4 h-4 text-blue-500 shrink-0"></i>
+                        <span>Chọn thư mục</span>
+                    </button>
+                    <button type="button" onclick="triggerCameraCapture()" class="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/15 active:scale-[0.99] text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="camera" class="w-4 h-4 text-emerald-500 shrink-0"></i>
+                        <span>Chụp ảnh</span>
+                    </button>
+                    <button type="button" onclick="pasteFromClipboardAndSend()" class="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/15 active:scale-[0.99] text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="clipboard-paste" class="w-4 h-4 text-amber-500 shrink-0"></i>
+                        <span>Dán nhanh</span>
+                    </button>
+                </div>
+
+                <!-- Danh sách tiến trình & lịch sử truyền (kèm bộ lọc & tìm kiếm) -->
+                <div id="transfer-panel" class="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Hàng đợi & Lịch sử truyền</h3>
+                        <button type="button" onclick="clearCompletedTransfers()" class="min-h-[32px] px-2 text-xs text-rose-500 hover:underline font-medium">Dọn mục đã xong</button>
+                    </div>
+
+                    <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <input type="text" id="transfer-search-input" oninput="filterTransferItems()" placeholder="Tìm tên file, tin nhắn hoặc thiết bị..." class="min-h-[38px] flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <select id="transfer-filter-select" onchange="filterTransferItems()" class="min-h-[38px] bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs">
+                            <option value="all">Tất cả</option>
+                            <option value="send">Đã gửi / Đang gửi</option>
+                            <option value="receive">Đã nhận / Đang nhận</option>
+                            <option value="text">Văn bản / Link</option>
+                        </select>
+                    </div>
+
+                    <div id="transfer-list" class="space-y-2 max-h-80 overflow-y-auto pr-1">
+                        <p id="empty-transfer-placeholder" class="text-xs text-slate-400 text-center py-4">Chưa có tệp hoặc tin nhắn nào trong phiên này.</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Cột phải: Văn bản/Link nhanh, Mục ghim & Ghi chú chung -->
+            <div class="lg:col-span-5 bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col gap-4">
+                <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <h2 class="font-bold text-sm sm:text-base flex items-center gap-2">
+                            <i data-lucide="message-square-share" class="w-4 h-4 text-indigo-500"></i>
+                            <span>Gửi văn bản / Liên kết nhanh</span>
+                        </h2>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="copyQuickTextInput()" class="min-h-[34px] px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium flex items-center gap-1" title="Sao chép">
+                                <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                                <span>Copy</span>
+                            </button>
+                            <button type="button" onclick="pinQuickTextInput()" class="min-h-[34px] px-2.5 py-1 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-600 dark:text-indigo-400 text-xs font-semibold flex items-center gap-1" title="Ghim nhanh">
+                                <i data-lucide="pin" class="w-3.5 h-3.5"></i>
+                                <span>Ghim nhanh</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                        <input type="text" id="quick-text-input" onkeydown="if(event.key==='Enter')sendQuickText();" placeholder="Nhập link, mã OTP, đoạn text..." class="min-h-[42px] flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        <button type="button" onclick="sendQuickText()" class="min-h-[42px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shrink-0 transition">Gửi</button>
+                    </div>
+                </div>
+
+                <!-- Các mục ghim sẵn -->
+                <div class="space-y-2">
+                    <span class="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <i data-lucide="bookmark" class="w-3.5 h-3.5 text-amber-500"></i>
+                        <span>Mục đã ghim (chạm để gửi ngay)</span>
+                    </span>
+                    <div id="pinned-snippets-list" class="flex flex-wrap gap-2 min-h-[36px]"></div>
+                </div>
+
+                <!-- Ghi chú / Clipboard chung đồng bộ real-time -->
+                <div class="space-y-2 flex-1 flex flex-col">
+                    <div class="flex items-center justify-between gap-2">
+                        <label for="shared-note-box" class="font-bold text-sm sm:text-base flex items-center gap-2">
+                            <i data-lucide="file-edit" class="w-4 h-4 text-emerald-500"></i>
+                            <span>Ghi chú / Clipboard chung</span>
+                        </label>
+                        <button type="button" onclick="copySharedNote()" class="min-h-[32px] px-2 text-xs text-emerald-600 dark:text-emerald-400 hover:underline font-medium">Sao chép ghi chú</button>
+                    </div>
+                    <textarea id="shared-note-box" oninput="syncSharedNote()" rows="6" placeholder="Gõ hoặc dán ghi chú chung để đồng bộ trực tiếp với thiết bị đang ghép đôi..." class="w-full flex-1 min-h-[140px] bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-3.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-emerald-500"></textarea>
+                </div>
+            </div>
+        </section>
+
+        <!-- Các input ẩn phục vụ chọn file, thư mục và chụp ảnh -->
+        <input type="file" id="file-input" multiple class="hidden" onchange="handleFileInputChange(event)">
+        <input type="file" id="folder-input" webkitdirectory directory multiple class="hidden" onchange="handleFolderInputChange(event)">
+        <input type="file" id="camera-input" accept="image/*" capture="environment" class="hidden" onchange="handleFileInputChange(event)">
+
+        <!-- Khung thông báo Toast -->
+        <div id="toast-container" class="fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 pointer-events-none sm:max-w-sm"></div>
+    </div>
+
+    <!-- Modal xác nhận nhận file (FILE_OFFER / FILE_OFFER_RESPONSE) -->
+    <div id="incoming-offer-modal" class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <h3 class="font-bold text-base flex items-center gap-2">
+                <i data-lucide="file-question" class="w-5 h-5 text-blue-500"></i>
+                <span>Yêu cầu nhận tệp</span>
+            </h3>
+            <p id="offer-sender-text" class="text-xs text-slate-500 dark:text-slate-400"></p>
+            <div id="offer-file-list" class="max-h-48 overflow-y-auto space-y-1.5 text-xs bg-slate-100 dark:bg-slate-800 p-3 rounded-2xl"></div>
+            <div class="flex items-center justify-end gap-2 pt-2">
+                <button type="button" onclick="respondIncomingOffer(false)" class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-rose-500/15 text-rose-500 text-xs font-semibold">Từ chối</button>
+                <button type="button" onclick="respondIncomingOffer(true)" class="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">Chấp nhận & Nhận</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal nhập mã PIN ghép đôi -->
+    <div id="pin-prompt-modal" class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
+            <h3 class="font-bold text-base flex items-center gap-2">
+                <i data-lucide="key-round" class="w-5 h-5 text-amber-500"></i>
+                <span>Nhập mã PIN ghép đôi</span>
+            </h3>
+            <p id="pin-prompt-desc" class="text-xs text-slate-500 dark:text-slate-400">Thiết bị này yêu cầu mã PIN để kết nối.</p>
+            <input type="text" id="pin-prompt-input" maxlength="6" placeholder="Nhập mã PIN..." onkeydown="if(event.key==='Enter')submitPinPrompt();if(event.key==='Escape')cancelPinPrompt();" class="min-h-[44px] w-full bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-center font-mono text-base tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-500">
+            <div class="flex items-center justify-end gap-2">
+                <button type="button" onclick="cancelPinPrompt()" class="min-h-[42px] px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-semibold">Hủy</button>
+                <button type="button" onclick="submitPinPrompt()" class="min-h-[42px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold">Xác nhận</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal cấu hình ICE / STUN & TURN Server -->
+    <div id="ice-config-modal" class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between gap-2">
+                <h3 class="font-bold text-base flex items-center gap-2">
+                    <i data-lucide="network" class="w-5 h-5 text-cyan-500"></i>
+                    <span>Cấu hình ICE (STUN / TURN Server)</span>
+                </h3>
+                <button type="button" onclick="closeModal('ice-config-modal')" class="min-h-[38px] min-w-[38px] p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+                Bổ sung STUN/TURN server dạng JSON để tăng khả năng kết nối xuyên mạng (4G/5G, khác mạng Wi-Fi, NAT chặt). Để trống sẽ dùng cấu hình mặc định.
+            </p>
+            <textarea id="ice-servers-json-input" rows="6" placeholder='[{"urls":"stun:stun.l.google.com:19302"},{"urls":"turn:your-turn-server:3478","username":"user","credential":"pass"}]' class="w-full bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-2xl p-3 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-cyan-500"></textarea>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button type="button" onclick="resetDefaultIceServers()" class="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-semibold">Khôi phục mặc định</button>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="closeModal('ice-config-modal')" class="min-h-[40px] px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-semibold">Đóng</button>
+                    <button type="button" onclick="saveCustomIceServers()" class="min-h-[40px] px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-semibold">Lưu & Kết nối lại</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Nhật ký phiên làm việc -->
+    <div id="log-modal" class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl flex flex-col max-h-[82vh]">
+            <div class="flex items-center justify-between gap-2 mb-3">
+                <h3 class="font-bold text-base flex items-center gap-2">
+                    <i data-lucide="history" class="w-5 h-5 text-emerald-500"></i>
+                    <span>Nhật ký phiên làm việc</span>
+                </h3>
+                <button type="button" onclick="closeModal('log-modal')" class="min-h-[38px] min-w-[38px] p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <div class="flex items-center gap-2 mb-3">
+                <input type="text" id="session-log-search" oninput="renderSessionLogs()" placeholder="Tìm kiếm nhật ký..." class="min-h-[38px] flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                <select id="session-log-category" onchange="renderSessionLogs()" class="min-h-[38px] bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs">
+                    <option value="all">Tất cả</option>
+                    <option value="transfers">Truyền tải</option>
+                    <option value="connections">Kết nối</option>
+                    <option value="errors">Lỗi & Cảnh báo</option>
+                </select>
+            </div>
+
+            <div id="session-log-list" class="flex-1 overflow-y-auto space-y-2 text-xs">
+                <p class="text-slate-400 text-center py-6">Chưa có nhật ký nào trong phiên này.</p>
+            </div>
+
+            <div class="mt-4 flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button type="button" onclick="clearSessionLogs()" class="min-h-[36px] px-2 text-xs text-rose-500 hover:underline font-medium">Xóa nhật ký</button>
+                <button type="button" onclick="closeModal('log-modal')" class="min-h-[40px] px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-semibold">Đóng</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Mã QR -->
+    <div id="qr-modal" class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-xs w-full p-6 shadow-2xl text-center space-y-4">
+            <h3 class="font-bold text-base">Mã QR kết nối thiết bị</h3>
+            <div id="qr-code-container" class="flex justify-center p-3 bg-white rounded-2xl"></div>
+            <p id="qr-peer-label" class="font-mono text-xs text-slate-500"></p>
+            <button type="button" onclick="closeModal('qr-modal')" class="min-h-[42px] w-full py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-semibold">Đóng</button>
+        </div>
+    </div>
+
+    <!-- Modal Quét mã QR bằng Camera (jsQR + BarcodeDetector fallback + nhập tay) -->
+    <div id="qr-scanner-modal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between gap-2">
+                <h3 class="font-bold text-base flex items-center gap-2">
+                    <i data-lucide="scan-line" class="w-5 h-5 text-emerald-500"></i>
+                    <span>Quét mã QR thiết bị</span>
+                </h3>
+                <button type="button" onclick="closeQrScannerModal()" class="min-h-[38px] min-w-[38px] p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <div class="relative rounded-2xl overflow-hidden bg-slate-950 aspect-video flex items-center justify-center border border-slate-800">
+                <video id="qr-scanner-video" playsinline muted class="w-full h-full object-cover"></video>
+                <canvas id="qr-scanner-canvas" class="hidden"></canvas>
+                <p id="qr-scanner-status" class="text-xs text-slate-300 px-3 text-center">Đang mở camera...</p>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <input type="text" id="qr-manual-fallback-input" placeholder="Hoặc nhập mã ID thủ công (VD: VN-1234)" class="min-h-[40px] flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono">
+                <button type="button" onclick="connectFromScannerFallback()" class="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0">Kết nối</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Xem trước ảnh, video, âm thanh, PDF & văn bản -->
+    <div id="preview-modal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-2xl w-full p-5 shadow-2xl space-y-3">
+            <div class="flex items-center justify-between gap-2">
+                <h3 id="preview-title" class="font-bold text-sm truncate">Xem trước tệp</h3>
+                <div class="flex items-center gap-2">
+                    <a id="preview-download-btn" class="min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center">Tải về</a>
+                    <button type="button" onclick="closeModal('preview-modal')" class="min-h-[38px] min-w-[38px] p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center">
+                        <i data-lucide="x" class="w-5 h-5"></i>
+                    </button>
+                </div>
+            </div>
+            <div id="preview-body" class="flex justify-center items-center min-h-[220px] bg-slate-100 dark:bg-slate-950 rounded-2xl p-3 overflow-auto"></div>
+        </div>
+    </div>
+
+    <script>
+        // --- Hằng số & Trạng thái toàn cục (không bao gồm tiết kiệm pin) ---
+        const CHUNK_SIZE = 64 * 1024;
+        const BATCH_PACE_INTERVAL = 16;
+        const DISCOVERY_ROOM_PREFIX = 'swiftdrop-vn-radar-v1';
+        const STORAGE_NAME_KEY = 'swiftdrop_custom_device_name_v1';
+        const STORAGE_TRUSTED_KEY = 'swiftdrop_trusted_peers_v1';
+        const STORAGE_SNIPPETS_KEY = 'swiftdrop_pinned_snippets_v1';
+        const STORAGE_ICE_KEY = 'swiftdrop_custom_ice_servers_v1';
+        const DEFAULT_ICE_SERVERS = [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:global.stun.twilio.com:3478' }
+        ];
+
+        let peer = null;
+        let myPeerId = '';
+        let localChannel = null;
+        let beaconTimer = null;
+        let cleanupTimer = null;
+
+        let showSimulatedNearby = false;
+        let isStealthMode = false;
+        let isPinLockEnabled = false;
+        let myPairingPin = '';
+        let pendingPinResolver = null;
+        let customIceServers = null;
+
+        let qrStream = null;
+        let qrScanRafId = null;
+        let qrDetector = null;
+
+        const activeConnections = new Map();       // peerId -> { conn, info }
+        const nearbyDevices = new Map();           // peerId -> thiết bị trên Radar
+        const incomingFiles = new Map();           // fileId -> dữ liệu đang nhận
+        const outgoingTransferStates = new Map();  // fileId -> { paused, cancelled }
+        const pendingOutgoingOffers = new Map();   // batchId -> { resolve }
+        const receivedMediaUrls = new Map();       // fileId -> { url, name, mimeType }
+        const sentFilesCache = new Map();          // fileId -> { peerId, file, preserveRelativePath }
+        const trustedPeerIds = new Set();
+        const sessionLogs = [];
+        let pinnedSnippets = [];
+
+        const sendQueue = [];
+        let isProcessingQueue = false;
+        let currentIncomingOffer = null;
+        let isApplyingRemoteNote = false;
+        let selectedTargetPeerId = null;
+
+        const myDeviceInfo = {
+            name: '',
+            os: 'Thiết bị Web',
+            deviceType: 'desktop'
+        };
+
+        // --- Hàm tiện ích & an toàn XSS ---
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function escapeJsString(str) {
+            return String(str ?? '')
+                .replace(/\\/g, '\\\\')
+                .replace(/'/g, "\\'");
+        }
+
+        function formatBytes(bytes) {
+            if (!bytes || bytes <= 0) return '0 B';
+            const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+            const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+            return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+            const styles = {
+                success: 'bg-emerald-600 text-white',
+                error: 'bg-rose-600 text-white',
+                info: 'bg-slate-800 dark:bg-slate-700 text-white'
+            };
+            const el = document.createElement('div');
+            el.className = `px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg ${styles[type] || styles.info}`;
+            el.textContent = message;
+            container.appendChild(el);
+            setTimeout(() => el.remove(), 3200);
+        }
+
+        function playNotificationBeep(freq = 680, durationMs = 110) {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.value = freq;
+                gain.gain.value = 0.04;
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                setTimeout(() => {
+                    osc.stop();
+                    ctx.close().catch(() => {});
+                }, durationMs);
+            } catch (e) {}
+        }
+
+        function openModal(id) {
+            const modal = document.getElementById(id);
+            if (!modal) return;
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            if (id === 'log-modal') renderSessionLogs();
+        }
+
+        function closeModal(id) {
+            const modal = document.getElementById(id);
+            if (!modal) return;
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function toggleTheme() {
+            document.documentElement.classList.toggle('dark');
+        }
+
+        function copyText(text) {
+            if (!text) return;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text)
+                    .then(() => showToast('Đã sao chép vào bộ nhớ tạm!', 'success'))
+                    .catch(() => fallbackCopyText(text));
+            } else {
+                fallbackCopyText(text);
+            }
+        }
+
+        function fallbackCopyText(text) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                showToast('Đã sao chép vào bộ nhớ tạm!', 'success');
+            } catch (e) {
+                showToast('Không thể sao chép tự động', 'error');
+            }
+        }
+
+        // --- Nhật ký phiên ---
+        function addSessionLog(text, category = 'connections') {
+            const now = new Date();
+            const time = now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            sessionLogs.unshift({
+                id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                time,
+                category,
+                text
+            });
+            if (sessionLogs.length > 300) sessionLogs.pop();
+            const logModal = document.getElementById('log-modal');
+            if (logModal && !logModal.classList.contains('hidden')) {
+                renderSessionLogs();
+            }
+        }
+
+        function renderSessionLogs() {
+            const list = document.getElementById('session-log-list');
+            if (!list) return;
+            const query = (document.getElementById('session-log-search')?.value || '').trim().toLowerCase();
+            const category = document.getElementById('session-log-category')?.value || 'all';
+
+            const filtered = sessionLogs.filter(entry => {
+                const matchCat = category === 'all' || entry.category === category;
+                const matchQuery = !query || entry.text.toLowerCase().includes(query) || entry.time.includes(query);
+                return matchCat && matchQuery;
+            });
+
+            if (filtered.length === 0) {
+                list.innerHTML = '<p class="text-slate-400 text-center py-6">Không tìm thấy nhật ký phù hợp.</p>';
+                return;
+            }
+
+            const badgeMap = {
+                transfers: 'bg-blue-500/15 text-blue-600 dark:text-blue-400',
+                connections: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+                errors: 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+            };
+
+            list.innerHTML = filtered.map(entry => `
+                <div class="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 flex items-start justify-between gap-2">
+                    <div class="space-y-0.5 overflow-hidden">
+                        <span class="px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${badgeMap[entry.category] || 'bg-slate-200 dark:bg-slate-700'}">${escapeHtml(entry.category)}</span>
+                        <p class="text-xs break-words pt-0.5">${escapeHtml(entry.text)}</p>
+                    </div>
+                    <span class="text-[11px] font-mono text-slate-400 shrink-0">${escapeHtml(entry.time)}</span>
+                </div>
+            `).join('');
+        }
+
+        function clearSessionLogs() {
+            sessionLogs.length = 0;
+            renderSessionLogs();
+            showToast('Đã xóa nhật ký phiên', 'info');
+        }
+
+        // --- Nhận diện nền tảng & tên thiết bị ---
+        function detectPlatform() {
+            const ua = navigator.userAgent || '';
+            const isAndroid = /Android/i.test(ua);
+            const isWindows = /Windows/i.test(ua);
+            const isMobile = isAndroid || /iPhone|iPad|iPod|Mobile/i.test(ua);
+
+            if (isAndroid) {
+                myDeviceInfo.os = 'Android';
+            } else if (isWindows) {
+                myDeviceInfo.os = 'Windows';
+            } else if (/Mac/i.test(ua)) {
+                myDeviceInfo.os = 'macOS';
+            } else {
+                myDeviceInfo.os = 'Web';
+            }
+            myDeviceInfo.deviceType = isMobile ? 'mobile' : 'desktop';
+
+            const badge = document.getElementById('platform-badge');
+            if (badge) badge.textContent = `${myDeviceInfo.os} • ${isMobile ? 'Android/Mobile' : 'Windows/Desktop'}`;
+        }
+
+        function generateRandomName() {
+            const num = Math.floor(100 + Math.random() * 900);
+            return `${myDeviceInfo.os} #${num}`;
+        }
+
+        function generateShortId() {
+            const num = Math.floor(1000 + Math.random() * 9000);
+            return `VN-${num}`;
+        }
+
+        function startEditDeviceName() {
+            document.getElementById('device-name-display-row').classList.add('hidden');
+            const editRow = document.getElementById('device-name-edit-row');
+            editRow.classList.remove('hidden');
+            editRow.classList.add('flex');
+            const input = document.getElementById('device-name-input');
+            input.value = myDeviceInfo.name;
+            input.focus();
+            input.select();
+        }
+
+        function cancelEditDeviceName() {
+            document.getElementById('device-name-edit-row').classList.add('hidden');
+            document.getElementById('device-name-edit-row').classList.remove('flex');
+            document.getElementById('device-name-display-row').classList.remove('hidden');
+        }
+
+        function saveCustomDeviceName() {
+            const input = document.getElementById('device-name-input');
+            const nextName = (input.value || '').trim();
+            if (!nextName) {
+                showToast('Tên thiết bị không được để trống!', 'error');
+                return;
+            }
+            myDeviceInfo.name = nextName;
+            try {
+                localStorage.setItem(STORAGE_NAME_KEY, nextName);
+            } catch (e) {}
+            document.getElementById('my-device-name-text').textContent = nextName;
+            cancelEditDeviceName();
+            broadcastPresence();
+            activeConnections.forEach(({ conn }) => {
+                if (conn && conn.open) {
+                    conn.send({ type: 'rename', name: nextName });
+                }
+            });
+            addSessionLog(`Đổi tên thiết bị thành "${nextName}"`, 'connections');
+            showToast('Đã lưu và đồng bộ tên thiết bị!', 'success');
+        }
+
+        function loadPersistedData() {
+            try {
+                const rawTrusted = JSON.parse(localStorage.getItem(STORAGE_TRUSTED_KEY) || '[]');
+                if (Array.isArray(rawTrusted)) rawTrusted.forEach(id => trustedPeerIds.add(id));
+            } catch (e) {}
+
+            try {
+                const rawSnippets = JSON.parse(localStorage.getItem(STORAGE_SNIPPETS_KEY) || '[]');
+                if (Array.isArray(rawSnippets) && rawSnippets.length > 0) {
+                    pinnedSnippets = rawSnippets;
+                } else {
+                    pinnedSnippets = [
+                        { label: 'Wi-Fi Văn Phòng', text: 'WiFi: SwiftDrop_5G | MK: 88889999' },
+                        { label: 'Link nhanh', text: 'https://example.com' }
+                    ];
+                }
+            } catch (e) {
+                pinnedSnippets = [];
+            }
+            renderPinnedSnippets();
+
+            try {
+                const rawIce = localStorage.getItem(STORAGE_ICE_KEY);
+                if (rawIce) {
+                    const parsed = JSON.parse(rawIce);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        customIceServers = parsed;
+                    }
+                }
+            } catch (e) {}
+        }
+
+        function saveTrustedPeers() {
+            try {
+                localStorage.setItem(STORAGE_TRUSTED_KEY, JSON.stringify(Array.from(trustedPeerIds)));
+            } catch (e) {}
+        }
+
+        function toggleTrustPeer(peerId) {
+            if (!peerId) return;
+            if (trustedPeerIds.has(peerId)) {
+                trustedPeerIds.delete(peerId);
+                addSessionLog(`Đã hủy tin cậy thiết bị ${peerId}`, 'connections');
+                showToast('Đã tắt tự động nhận file cho thiết bị này', 'info');
+            } else {
+                trustedPeerIds.add(peerId);
+                addSessionLog(`Đã đánh dấu tin cậy thiết bị ${peerId}`, 'connections');
+                showToast('Đã bật "Tin cậy thiết bị" (tự động nhận file)', 'success');
+            }
+            saveTrustedPeers();
+            renderConnectedPeers();
+        }
+
+        // --- Cấu hình STUN / TURN ICE Server ---
+        function openIceModal() {
+            const textarea = document.getElementById('ice-servers-json-input');
+            const activeServers = customIceServers || DEFAULT_ICE_SERVERS;
+            if (textarea) textarea.value = JSON.stringify(activeServers, null, 2);
+            openModal('ice-config-modal');
+        }
+
+        function resetDefaultIceServers() {
+            customIceServers = null;
+            try {
+                localStorage.removeItem(STORAGE_ICE_KEY);
+            } catch (e) {}
+            const textarea = document.getElementById('ice-servers-json-input');
+            if (textarea) textarea.value = JSON.stringify(DEFAULT_ICE_SERVERS, null, 2);
+            showToast('Đã khôi phục cấu hình ICE mặc định', 'info');
+        }
+
+        function saveCustomIceServers() {
+            const raw = (document.getElementById('ice-servers-json-input')?.value || '').trim();
+            if (!raw) {
+                resetDefaultIceServers();
+                closeModal('ice-config-modal');
+                reinitPeerConnection();
+                return;
+            }
+            try {
+                const parsed = JSON.parse(raw);
+                if (!Array.isArray(parsed) || parsed.length === 0) {
+                    showToast('Danh sách ICE Server phải là một mảng JSON không rỗng!', 'error');
+                    return;
+                }
+                const valid = parsed.every(item => item && (typeof item.urls === 'string' || Array.isArray(item.urls)));
+                if (!valid) {
+                    showToast('Mỗi phần tử ICE Server cần có thuộc tính "urls" hợp lệ!', 'error');
+                    return;
+                }
+                customIceServers = parsed;
+                try {
+                    localStorage.setItem(STORAGE_ICE_KEY, JSON.stringify(parsed));
+                } catch (e) {}
+                closeModal('ice-config-modal');
+                addSessionLog(`Đã cập nhật ${parsed.length} ICE server (STUN/TURN)`, 'connections');
+                showToast('Đã lưu cấu hình STUN/TURN, đang kết nối lại...', 'success');
+                reinitPeerConnection();
+            } catch (err) {
+                showToast('JSON STUN/TURN không hợp lệ!', 'error');
+            }
+        }
+
+        function reinitPeerConnection() {
+            if (peer) {
+                try { peer.destroy(); } catch (e) {}
+                peer = null;
+            }
+            initPeerJS();
+        }
+
+        // --- Các nút bật/tắt trên thanh công cụ & PIN ---
+        function toggleStealthMode() {
+            isStealthMode = !isStealthMode;
+            const label = document.getElementById('stealth-label');
+            const icon = document.getElementById('stealth-icon');
+            if (isStealthMode) {
+                label.textContent = 'Ẩn khỏi Radar: Bật';
+                icon.setAttribute('data-lucide', 'eye-off');
+                addSessionLog('Đã bật chế độ Ẩn khỏi Radar', 'connections');
+                showToast('Thiết bị đang ẩn khỏi Radar (vẫn kết nối được qua ID/QR)', 'info');
+            } else {
+                label.textContent = 'Ẩn khỏi Radar: Tắt';
+                icon.setAttribute('data-lucide', 'eye');
+                addSessionLog('Đã tắt chế độ Ẩn khỏi Radar', 'connections');
+                broadcastPresence();
+                showToast('Thiết bị đã hiện lại trên Radar', 'success');
+            }
+            lucide.createIcons();
+        }
+
+        function toggleSimulatedNearby() {
+            showSimulatedNearby = !showSimulatedNearby;
+            const label = document.getElementById('sim-radar-label');
+            if (showSimulatedNearby) {
+                label.textContent = 'Quét mẫu: Bật';
+                nearbyDevices.set('SIM-ANDROID-01', {
+                    id: 'SIM-ANDROID-01',
+                    name: 'Android Mẫu (Pixel 8)',
+                    os: 'Android',
+                    deviceType: 'mobile',
+                    pinRequired: false,
+                    lastSeen: Date.now(),
+                    isSimulated: true
+                });
+                nearbyDevices.set('SIM-WIN-02', {
+                    id: 'SIM-WIN-02',
+                    name: 'Windows Mẫu (Laptop PIN)',
+                    os: 'Windows',
+                    deviceType: 'desktop',
+                    pinRequired: true,
+                    pinCode: '1234',
+                    lastSeen: Date.now(),
+                    isSimulated: true
+                });
+                showToast('Đã bật 2 thiết bị mẫu trên Radar để thử nghiệm', 'info');
+            } else {
+                label.textContent = 'Quét mẫu: Tắt';
+                Array.from(nearbyDevices.entries()).forEach(([id, dev]) => {
+                    if (dev.isSimulated) nearbyDevices.delete(id);
+                });
+                showToast('Đã tắt thiết bị mẫu trên Radar', 'info');
+            }
+            renderNearbyDevices();
+        }
+
+        function toggleRequirePin(enabled) {
+            isPinLockEnabled = !!enabled;
+            const pinInput = document.getElementById('my-pairing-pin-input');
+            if (isPinLockEnabled && !myPairingPin) {
+                myPairingPin = String(Math.floor(1000 + Math.random() * 9000));
+                if (pinInput) pinInput.value = myPairingPin;
+            }
+            broadcastPresence();
+            showToast(isPinLockEnabled ? `Đã bật mã PIN ghép đôi (${myPairingPin})` : 'Đã tắt yêu cầu mã PIN', 'info');
+        }
+
+        function updateMyPairingPin(val) {
+            myPairingPin = (val || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 6);
+            if (myPairingPin && !isPinLockEnabled) {
+                isPinLockEnabled = true;
+                const chk = document.getElementById('toggle-require-pin');
+                if (chk) chk.checked = true;
+            }
+            broadcastPresence();
+        }
+
+        function requestPinCodeModal(targetId) {
+            return new Promise((resolve) => {
+                pendingPinResolver = resolve;
+                const desc = document.getElementById('pin-prompt-desc');
+                const input = document.getElementById('pin-prompt-input');
+                if (desc) desc.textContent = `Thiết bị ${targetId} yêu cầu mã PIN ghép đôi.`;
+                if (input) {
+                    input.value = '';
+                    setTimeout(() => input.focus(), 50);
+                }
+                openModal('pin-prompt-modal');
+            });
+        }
+
+        function submitPinPrompt() {
+            const input = document.getElementById('pin-prompt-input');
+            const val = (input?.value || '').trim();
+            closeModal('pin-prompt-modal');
+            const resolver = pendingPinResolver;
+            pendingPinResolver = null;
+            if (resolver) resolver(val);
+        }
+
+        function cancelPinPrompt() {
+            closeModal('pin-prompt-modal');
+            const resolver = pendingPinResolver;
+            pendingPinResolver = null;
+            if (resolver) resolver('');
+        }
+
+        // --- Khởi tạo PeerJS + BroadcastChannel Radar ---
+        function initBroadcastChannel() {
+            try {
+                if ('BroadcastChannel' in window) {
+                    localChannel = new BroadcastChannel(DISCOVERY_ROOM_PREFIX);
+                    localChannel.onmessage = (event) => {
+                        const msg = event.data;
+                        if (!msg || msg.senderId === myPeerId) return;
+
+                        if (msg.type === 'BEACON' && msg.deviceInfo) {
+                            handleIncomingBeacon(msg.senderId, msg.deviceInfo);
+                        } else if (msg.type === 'CONNECT_REQUEST' && msg.targetId === myPeerId) {
+                            if (isPinLockEnabled && myPairingPin && msg.pinCode !== myPairingPin) {
+                                addSessionLog(`Từ chối kết nối từ ${msg.senderId} do sai mã PIN`, 'errors');
+                                return;
+                            }
+                            const vConn = createVirtualConnection(msg.senderId, msg.senderInfo);
+                            setupConnectionHandlers(vConn);
+                            localChannel.postMessage({
+                                type: 'CONNECT_ACCEPTED',
+                                senderId: myPeerId,
+                                targetId: msg.senderId,
+                                senderInfo: { ...myDeviceInfo }
+                            });
+                        } else if (msg.type === 'CONNECT_ACCEPTED' && msg.targetId === myPeerId) {
+                            if (!activeConnections.has(msg.senderId)) {
+                                const vConn = createVirtualConnection(msg.senderId, msg.senderInfo);
+                                setupConnectionHandlers(vConn);
+                            }
+                        } else if (msg.type === 'P2P_PACKET' && msg.targetId === myPeerId) {
+                            const entry = activeConnections.get(msg.senderId);
+                            if (entry && entry.conn && typeof entry.conn._emitData === 'function') {
+                                entry.conn._emitData(msg.payload);
+                            }
+                        }
+                    };
+                }
+            } catch (e) {
+                localChannel = null;
+            }
+        }
+
+        function initPeerJS() {
+            if (!myPeerId) {
+                myPeerId = generateShortId();
+                document.getElementById('my-peer-id').textContent = myPeerId;
+            }
+            initBroadcastChannel();
+
+            const statusEl = document.getElementById('connection-status-text');
+            const modeBadge = document.getElementById('transport-mode-badge');
+
+            const activateFallbackMode = (reasonText) => {
+                if (statusEl) statusEl.textContent = reasonText || 'Đang chạy chế độ P2P Nội bộ / Dự phòng';
+                if (modeBadge) {
+                    modeBadge.textContent = 'Local P2P';
+                    modeBadge.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400';
+                }
+                startBeaconLoop();
+            };
+
+            if (typeof Peer === 'undefined') {
+                activateFallbackMode('PeerJS không khả dụng — đang dùng kênh dự phòng nội bộ');
+                return;
+            }
+
+            try {
+                const iceConfig = {
+                    iceServers: customIceServers || DEFAULT_ICE_SERVERS
+                };
+                peer = new Peer(myPeerId, {
+                    debug: 0,
+                    config: iceConfig
+                });
+
+                peer.on('open', (id) => {
+                    myPeerId = id;
+                    document.getElementById('my-peer-id').textContent = myPeerId;
+                    const iceCount = (customIceServers || DEFAULT_ICE_SERVERS).length;
+                    if (statusEl) statusEl.textContent = `Sẵn sàng kết nối WebRTC P2P (${iceCount} ICE server)`;
+                    if (modeBadge) {
+                        modeBadge.textContent = 'WebRTC P2P';
+                        modeBadge.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400';
+                    }
+                    addSessionLog(`Khởi tạo Peer ID ${myPeerId} (${iceCount} ICE server)`, 'connections');
+                    startBeaconLoop();
+                });
+
+                peer.on('connection', (conn) => {
+                    const reqPin = conn.metadata?.pinCode || '';
+                    if (isPinLockEnabled && myPairingPin && reqPin !== myPairingPin) {
+                        addSessionLog(`Chặn kết nối từ ${conn.peer} do mã PIN không khớp`, 'errors');
+                        try { conn.close(); } catch (e) {}
+                        return;
+                    }
+                    setupConnectionHandlers(conn);
+                });
+
+                peer.on('error', (err) => {
+                    const errMsg = err && err.message ? err.message : String(err || 'Lỗi kết nối');
+                    addSessionLog(`Lỗi PeerJS: ${errMsg}`, 'errors');
+                    if (err && (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || /websocket|security/i.test(errMsg))) {
+                        activateFallbackMode('Môi trường bị hạn chế WebSocket — tự động dùng kênh dự phòng');
+                    }
+                });
+            } catch (err) {
+                addSessionLog(`Không thể khởi tạo PeerJS: ${err.message || err}`, 'errors');
+                activateFallbackMode('Đang chạy kênh dự phòng (Sandbox / Offline)');
+            }
+        }
+
+        function createVirtualConnection(remoteId, info = {}) {
+            const listeners = {};
+            const vConn = {
+                peer: remoteId,
+                open: true,
+                metadata: { deviceInfo: info },
+                on(ev, fn) {
+                    listeners[ev] = listeners[ev] || [];
+                    listeners[ev].push(fn);
+                },
+                _emitData(payload) {
+                    (listeners['data'] || []).forEach(fn => fn(payload));
+                },
+                send(payload) {
+                    if (!this.open) return;
+                    if (localChannel) {
+                        localChannel.postMessage({
+                            type: 'P2P_PACKET',
+                            senderId: myPeerId,
+                            targetId: remoteId,
+                            payload
+                        });
+                    }
+                },
+                close() {
+                    this.open = false;
+                    (listeners['close'] || []).forEach(fn => fn());
+                }
+            };
+            setTimeout(() => {
+                (listeners['open'] || []).forEach(fn => fn());
+            }, 25);
+            return vConn;
+        }
+
+        function broadcastPresence() {
+            if (isStealthMode || !myPeerId) return;
+            const payloadInfo = {
+                id: myPeerId,
+                name: myDeviceInfo.name,
+                os: myDeviceInfo.os,
+                deviceType: myDeviceInfo.deviceType,
+                pinRequired: Boolean(isPinLockEnabled && myPairingPin)
+            };
+
+            if (localChannel) {
+                try {
+                    localChannel.postMessage({
+                        type: 'BEACON',
+                        senderId: myPeerId,
+                        deviceInfo: payloadInfo
+                    });
+                } catch (e) {}
+            }
+        }
+
+        function startBeaconLoop() {
+            if (beaconTimer) clearInterval(beaconTimer);
+            if (cleanupTimer) clearInterval(cleanupTimer);
+
+            beaconTimer = setInterval(() => {
+                broadcastPresence();
+            }, 2500);
+
+            cleanupTimer = setInterval(() => {
+                const now = Date.now();
+                let changed = false;
+                nearbyDevices.forEach((dev, id) => {
+                    if (!dev.isSimulated && now - dev.lastSeen > 9000) {
+                        nearbyDevices.delete(id);
+                        changed = true;
+                    }
+                });
+                if (changed) renderNearbyDevices();
+            }, 3000);
+
+            broadcastPresence();
+        }
+
+        function triggerManualRadarPulse() {
+            broadcastPresence();
+            renderNearbyDevices();
+            showToast('Đang quét lại các thiết bị xung quanh...', 'info');
+        }
+
+        function handleIncomingBeacon(senderId, deviceInfo) {
+            if (!senderId || senderId === myPeerId) return;
+            nearbyDevices.set(senderId, {
+                id: senderId,
+                name: deviceInfo.name || senderId,
+                os: deviceInfo.os || 'Thiết bị',
+                deviceType: deviceInfo.deviceType || 'desktop',
+                pinRequired: Boolean(deviceInfo.pinRequired),
+                lastSeen: Date.now(),
+                isSimulated: false
+            });
+            renderNearbyDevices();
+        }
+
+        function renderNearbyDevices() {
+            const grid = document.getElementById('nearby-devices-grid');
+            if (!grid) return;
+
+            const devices = Array.from(nearbyDevices.values());
+            if (devices.length === 0) {
+                grid.innerHTML = `
+                    <div id="empty-radar-state" class="col-span-full py-6 px-4 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-center space-y-1">
+                        <p class="text-xs font-medium text-slate-500 dark:text-slate-400">Chưa tìm thấy thiết bị nào ở gần.</p>
+                        <p class="text-[11px] text-slate-400">Mở SwiftDrop VN trên thiết bị Android/Windows khác, kết nối bằng mã ID/QR, hoặc bật "Quét mẫu" ở thanh trên để thử nghiệm.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            grid.innerHTML = devices.map(dev => {
+                const isConnected = activeConnections.has(dev.id);
+                const iconName = dev.deviceType === 'mobile' ? 'smartphone' : 'monitor';
+                return `
+                    <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-3 overflow-hidden">
+                            <div class="w-10 h-10 rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                                <i data-lucide="${iconName}" class="w-5 h-5"></i>
+                            </div>
+                            <div class="overflow-hidden">
+                                <p class="font-bold text-sm truncate flex items-center gap-1.5">
+                                    <span class="truncate">${escapeHtml(dev.name)}</span>
+                                    ${dev.pinRequired ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold shrink-0">PIN</span>' : ''}
+                                </p>
+                                <p class="text-[11px] text-slate-400">${escapeHtml(dev.os)} • <span class="font-mono">${escapeHtml(dev.id)}</span></p>
+                            </div>
+                        </div>
+                        <button type="button" onclick="pairFromRadar('${escapeJsString(dev.id)}')" ${isConnected ? 'disabled' : ''} class="min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${isConnected ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 cursor-default' : 'bg-blue-600 hover:bg-blue-700 text-white'}">
+                            ${isConnected ? 'Đã kết nối' : 'Ghép đôi'}
+                        </button>
+                    </div>
+                `;
+            }).join('');
+            lucide.createIcons();
+        }
+
+        function pairFromRadar(targetId) {
+            const dev = nearbyDevices.get(targetId);
+            if (!dev) return;
+            if (dev.isSimulated) {
+                connectToPeer(targetId, dev);
+            } else {
+                connectToPeer(targetId, null);
+            }
+        }
+
+        // --- Quản lý kết nối ---
+        function connectManualPeer() {
+            const input = document.getElementById('manual-peer-id-input');
+            const targetId = (input?.value || '').trim();
+            if (!targetId) {
+                showToast('Vui lòng nhập mã ID thiết bị!', 'error');
+                return;
+            }
+            if (targetId === myPeerId) {
+                showToast('Không thể kết nối với chính thiết bị của bạn!', 'error');
+                return;
+            }
+            connectToPeer(targetId, null);
+        }
+
+        async function connectToPeer(targetId, simulatedInfo = null) {
+            if (!targetId) return;
+            if (activeConnections.has(targetId)) {
+                selectTargetPeer(targetId);
+                showToast('Đã kết nối với thiết bị này!', 'info');
+                return;
+            }
+
+            const nearbyMeta = nearbyDevices.get(targetId);
+            const needsPin = Boolean((nearbyMeta && nearbyMeta.pinRequired) || (simulatedInfo && simulatedInfo.pinRequired));
+            let enteredPin = '';
+
+            if (needsPin) {
+                const pinVal = await requestPinCodeModal(targetId);
+                if (!pinVal) {
+                    showToast('Đã hủy ghép đôi vì chưa nhập mã PIN', 'info');
+                    return;
+                }
+                if (simulatedInfo && simulatedInfo.pinCode && pinVal !== simulatedInfo.pinCode) {
+                    addSessionLog(`Nhập sai mã PIN khi ghép đôi thiết bị mẫu ${targetId}`, 'errors');
+                    showToast('Mã PIN không chính xác!', 'error');
+                    return;
+                }
+                enteredPin = pinVal;
+            }
+
+            if (simulatedInfo) {
+                const simConn = createVirtualConnection(targetId, simulatedInfo);
+                setupConnectionHandlers(simConn);
+                return;
+            }
+
+            if (peer && !peer.disconnected && peer.open) {
+                try {
+                    const conn = peer.connect(targetId, {
+                        metadata: { deviceInfo: { ...myDeviceInfo }, pinCode: enteredPin },
+                        reliable: true
+                    });
+                    setupConnectionHandlers(conn);
+                } catch (err) {
+                    addSessionLog(`Lỗi kết nối tới ${targetId}: ${err.message || err}`, 'errors');
+                    showToast('Không thể khởi tạo kết nối WebRTC', 'error');
+                }
+            } else if (localChannel) {
+                const vConn = createVirtualConnection(targetId, {
+                    name: nearbyMeta?.name || targetId,
+                    os: nearbyMeta?.os || 'Local P2P',
+                    deviceType: nearbyMeta?.deviceType || 'desktop'
+                });
+                setupConnectionHandlers(vConn);
+                localChannel.postMessage({
+                    type: 'CONNECT_REQUEST',
+                    senderId: myPeerId,
+                    targetId,
+                    pinCode: enteredPin,
+                    senderInfo: { ...myDeviceInfo }
+                });
+            } else {
+                addSessionLog(`Không có kênh khả dụng để kết nối tới ${targetId}`, 'errors');
+                showToast('Chưa sẵn sàng kết nối tới thiết bị này', 'error');
+            }
+        }
+
+        function setupConnectionHandlers(conn) {
+            const remoteId = conn.peer;
+            const metaInfo = (conn.metadata && conn.metadata.deviceInfo) || {
+                name: remoteId,
+                os: 'Thiết bị',
+                deviceType: 'desktop'
+            };
+
+            activeConnections.set(remoteId, { conn, info: metaInfo });
+            if (!selectedTargetPeerId) selectedTargetPeerId = remoteId;
+            renderConnectedPeers();
+            renderNearbyDevices();
+
+            conn.on('open', () => {
+                conn.send({ type: 'HELLO', deviceInfo: { ...myDeviceInfo } });
+                const peerName = activeConnections.get(remoteId)?.info?.name || remoteId;
+                addSessionLog(`Đã ghép đôi với ${peerName} (${remoteId})`, 'connections');
+                showToast(`Đã ghép đôi với ${peerName}`, 'success');
+            });
+
+            conn.on('data', (data) => {
+                if (!data || !data.type) return;
+
+                if (data.type === 'HELLO') {
+                    const entry = activeConnections.get(remoteId);
+                    if (entry && data.deviceInfo) {
+                        entry.info = { ...entry.info, ...data.deviceInfo };
+                        renderConnectedPeers();
+                    }
+                } else if (data.type === 'rename' || data.type === 'RENAME') {
+                    const entry = activeConnections.get(remoteId);
+                    if (entry && data.name) {
+                        const oldName = entry.info.name;
+                        entry.info.name = data.name;
+                        renderConnectedPeers();
+                        addSessionLog(`${oldName} đổi tên thành "${data.name}"`, 'connections');
+                    }
+                } else if (data.type === 'TEXT_MESSAGE') {
+                    const senderName = activeConnections.get(remoteId)?.info?.name || remoteId;
+                    appendTextMessageItem(senderName, data.text, 'receive');
+                    addSessionLog(`Nhận tin nhắn/link từ ${senderName}`, 'transfers');
+                    playNotificationBeep(740, 100);
+                } else if (data.type === 'SHARED_NOTE') {
+                    isApplyingRemoteNote = true;
+                    const noteBox = document.getElementById('shared-note-box');
+                    if (noteBox) noteBox.value = data.text || '';
+                    isApplyingRemoteNote = false;
+                } else if (data.type === 'FILE_OFFER') {
+                    const senderName = activeConnections.get(remoteId)?.info?.name || remoteId;
+                    playNotificationBeep(580, 140);
+                    if (trustedPeerIds.has(remoteId)) {
+                        conn.send({ type: 'FILE_OFFER_RESPONSE', batchId: data.batchId, accepted: true });
+                        addSessionLog(`Tự động chấp nhận ${data.files.length} tệp từ thiết bị tin cậy ${senderName}`, 'transfers');
+                        showToast(`Tự động nhận tệp từ thiết bị tin cậy ${senderName}`, 'success');
+                    } else {
+                        showIncomingOfferModal(conn, senderName, data.batchId, data.files || []);
+                    }
+                } else if (data.type === 'FILE_OFFER_RESPONSE') {
+                    const pending = pendingOutgoingOffers.get(data.batchId);
+                    if (pending) {
+                        pendingOutgoingOffers.delete(data.batchId);
+                        pending.resolve(Boolean(data.accepted));
+                    }
+                } else if (data.type === 'FILE_META') {
+                    const senderName = activeConnections.get(remoteId)?.info?.name || remoteId;
+                    incomingFiles.set(data.fileId, {
+                        meta: data,
+                        chunks: [],
+                        receivedBytes: 0,
+                        startTime: Date.now(),
+                        senderName
+                    });
+                    createTransferProgressUI(data.fileId, data.name, data.size, 'receive', senderName);
+                } else if (data.type === 'FILE_CHUNK') {
+                    const rec = incomingFiles.get(data.fileId);
+                    if (!rec) return;
+                    const buf = data.chunk instanceof ArrayBuffer
+                        ? data.chunk
+                        : new Uint8Array(data.chunk).buffer;
+                    rec.chunks.push(buf);
+                    rec.receivedBytes += buf.byteLength;
+                    updateTransferProgressUI(data.fileId, rec.receivedBytes, rec.meta.size, rec.startTime);
+                } else if (data.type === 'FILE_END') {
+                    const rec = incomingFiles.get(data.fileId);
+                    if (!rec) return;
+                    const blob = new Blob(rec.chunks, { type: rec.meta.mimeType || 'application/octet-stream' });
+                    const url = URL.createObjectURL(blob);
+                    receivedMediaUrls.set(data.fileId, {
+                        url,
+                        name: rec.meta.name,
+                        mimeType: rec.meta.mimeType || 'application/octet-stream'
+                    });
+                    playNotificationBeep(880, 130);
+                    completeTransferProgressUI(data.fileId, rec.meta.name, url, rec.meta.mimeType);
+                    addSessionLog(`Đã nhận tệp "${rec.meta.name}" từ ${rec.senderName}`, 'transfers');
+                    incomingFiles.delete(data.fileId);
+                }
+            });
+
+            conn.on('close', () => {
+                const peerName = activeConnections.get(remoteId)?.info?.name || remoteId;
+                activeConnections.delete(remoteId);
+                if (selectedTargetPeerId === remoteId) {
+                    selectedTargetPeerId = Array.from(activeConnections.keys())[0] || null;
+                }
+                renderConnectedPeers();
+                renderNearbyDevices();
+                addSessionLog(`Đã ngắt kết nối với ${peerName}`, 'connections');
+            });
+
+            conn.on('error', (err) => {
+                addSessionLog(`Lỗi kết nối tới ${remoteId}: ${err?.message || err}`, 'errors');
+            });
+        }
+
+        function disconnectPeer(peerId) {
+            const entry = activeConnections.get(peerId);
+            if (entry && entry.conn) {
+                try { entry.conn.close(); } catch (e) {}
+            }
+            activeConnections.delete(peerId);
+            if (selectedTargetPeerId === peerId) {
+                selectedTargetPeerId = Array.from(activeConnections.keys())[0] || null;
+            }
+            renderConnectedPeers();
+            renderNearbyDevices();
+        }
+
+        function selectTargetPeer(peerId) {
+            if (!activeConnections.has(peerId)) return;
+            selectedTargetPeerId = peerId;
+            renderConnectedPeers();
+            const peerName = activeConnections.get(peerId)?.info?.name || peerId;
+            showToast(`Đang chọn gửi tới ${peerName}`, 'info');
+        }
+
+        function getActiveTargetPeerId() {
+            if (selectedTargetPeerId && activeConnections.has(selectedTargetPeerId)) {
+                return selectedTargetPeerId;
+            }
+            const firstId = Array.from(activeConnections.keys())[0] || null;
+            selectedTargetPeerId = firstId;
+            return firstId;
+        }
+
+        function renderConnectedPeers() {
+            const grid = document.getElementById('connected-peers-grid');
+            const countEl = document.getElementById('connected-count');
+            const indicator = document.getElementById('selected-peer-indicator');
+            if (!grid) return;
+
+            countEl.textContent = String(activeConnections.size);
+            const targetId = getActiveTargetPeerId();
+
+            if (activeConnections.size === 0) {
+                if (indicator) indicator.textContent = 'Chưa chọn thiết bị gửi';
+                grid.innerHTML = '<p id="no-peers-placeholder" class="col-span-full text-xs text-slate-400 py-4 text-center">Chưa có thiết bị nào được ghép đôi.</p>';
+                return;
+            }
+
+            const targetName = activeConnections.get(targetId)?.info?.name || targetId;
+            if (indicator) indicator.textContent = `Đang gửi tới: ${targetName}`;
+
+            grid.innerHTML = '';
+            activeConnections.forEach((peerObj, peerId) => {
+                const info = peerObj.info || { name: peerId, os: 'Thiết bị', deviceType: 'desktop' };
+                const isMobile = info.deviceType === 'mobile';
+                const isSelected = peerId === targetId;
+                const isTrusted = trustedPeerIds.has(peerId);
+
+                const card = document.createElement('div');
+                card.className = `p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border-2 ${isSelected ? 'border-blue-500' : 'border-slate-200 dark:border-slate-800'} flex items-center justify-between gap-2 transition`;
+                card.innerHTML = `
+                    <button type="button" onclick="selectTargetPeer('${escapeJsString(peerId)}')" class="flex items-center gap-3 overflow-hidden text-left flex-1">
+                        <div class="w-10 h-10 rounded-xl ${isSelected ? 'bg-blue-600 text-white' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'} flex items-center justify-center shrink-0">
+                            <i data-lucide="${isMobile ? 'smartphone' : 'monitor'}" class="w-5 h-5"></i>
+                        </div>
+                        <div class="overflow-hidden">
+                            <p class="font-bold text-sm truncate">${escapeHtml(info.name)}</p>
+                            <p class="text-[11px] text-slate-400">${escapeHtml(info.os)} • <span class="font-mono">${escapeHtml(peerId)}</span></p>
+                        </div>
+                    </button>
+                    <div class="flex items-center gap-1 shrink-0">
+                        <button type="button" onclick="toggleTrustPeer('${escapeJsString(peerId)}')" title="${isTrusted ? 'Đang tin cậy (tự động nhận file)' : 'Đặt làm thiết bị tin cậy'}" class="min-h-[36px] min-w-[36px] p-1.5 rounded-lg flex items-center justify-center ${isTrusted ? 'bg-amber-500/15 text-amber-500' : 'text-slate-400 hover:text-amber-500'}">
+                            <i data-lucide="shield-check" class="w-4 h-4"></i>
+                        </button>
+                        <button type="button" onclick="disconnectPeer('${escapeJsString(peerId)}')" title="Ngắt kết nối" class="min-h-[36px] min-w-[36px] p-1.5 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-500">
+                            <i data-lucide="unplug" class="w-4 h-4"></i>
+                        </button>
+                    </div>
+                `;
+                grid.appendChild(card);
+            });
+            lucide.createIcons();
+        }
+
+        // --- Thao tác chọn File, Thư mục, Camera & Clipboard ---
+        function triggerFilePicker() {
+            document.getElementById('file-input').click();
+        }
+
+        function triggerFolderPicker() {
+            document.getElementById('folder-input').click();
+        }
+
+        function triggerCameraCapture() {
+            document.getElementById('camera-input').click();
+        }
+
+        function handleDragOver(e) {
+            e.preventDefault();
+            e.currentTarget.classList.add('border-blue-500', 'bg-blue-500/5');
+        }
+
+        function handleDragLeave(e) {
+            e.currentTarget.classList.remove('border-blue-500', 'bg-blue-500/5');
+        }
+
+        function handleDrop(e) {
+            e.preventDefault();
+            e.currentTarget.classList.remove('border-blue-500', 'bg-blue-500/5');
+            const targetId = getActiveTargetPeerId();
+            if (!targetId) {
+                showToast('Hãy ghép đôi với một thiết bị trước!', 'error');
+                return;
+            }
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                sendFilesToPeer(targetId, e.dataTransfer.files, false);
+            }
+        }
+
+        function handleFileInputChange(e) {
+            const targetId = getActiveTargetPeerId();
+            if (!targetId) {
+                showToast('Hãy ghép đôi với một thiết bị trước!', 'error');
+                e.target.value = '';
+                return;
+            }
+            if (e.target.files && e.target.files.length > 0) {
+                sendFilesToPeer(targetId, e.target.files, false);
+            }
+            e.target.value = '';
+        }
+
+        function handleFolderInputChange(e) {
+            const targetId = getActiveTargetPeerId();
+            if (!targetId) {
+                showToast('Hãy ghép đôi với một thiết bị trước!', 'error');
+                e.target.value = '';
+                return;
+            }
+            if (e.target.files && e.target.files.length > 0) {
+                sendFilesToPeer(targetId, e.target.files, true);
+            }
+            e.target.value = '';
+        }
+
+        async function pasteFromClipboardAndSend() {
+            const targetId = getActiveTargetPeerId();
+            if (!targetId) {
+                showToast('Hãy ghép đôi với một thiết bị trước!', 'error');
+                return;
+            }
+            try {
+                if (navigator.clipboard && navigator.clipboard.read) {
+                    const items = await navigator.clipboard.read();
+                    for (const item of items) {
+                        const imgMime = item.types.find(t => t.startsWith('image/'));
+                        if (imgMime) {
+                            const blob = await item.getType(imgMime);
+                            const ext = (imgMime.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
+                            const imgFile = new File([blob], `clipboard_${Date.now()}.${ext}`, { type: imgMime });
+                            sendFilesToPeer(targetId, [imgFile], false);
+                            return;
+                        }
+                    }
+                }
+                if (navigator.clipboard && navigator.clipboard.readText) {
+                    const text = (await navigator.clipboard.readText() || '').trim();
+                    if (text) {
+                        const peerObj = activeConnections.get(targetId);
+                        if (peerObj && peerObj.conn && peerObj.conn.open) {
+                            peerObj.conn.send({ type: 'TEXT_MESSAGE', text });
+                            appendTextMessageItem(peerObj.info.name, text, 'send');
+                            addSessionLog(`Gửi nội dung Clipboard tới ${peerObj.info.name}`, 'transfers');
+                            showToast('Đã gửi văn bản từ Clipboard!', 'success');
+                            return;
+                        }
+                    }
+                }
+                showToast('Clipboard trống hoặc trình duyệt chặn quyền đọc', 'info');
+            } catch (e) {
+                addSessionLog(`Không thể đọc Clipboard: ${e?.message || e}`, 'errors');
+                showToast('Không thể đọc Clipboard. Hãy dán trực tiếp vào ô văn bản.', 'info');
+            }
+        }
+
+        // --- Xin phép nhận file & Hàng đợi truyền theo lô tối ưu file lớn ---
+        function showIncomingOfferModal(conn, senderName, batchId, files) {
+            currentIncomingOffer = { conn, batchId };
+            const senderEl = document.getElementById('offer-sender-text');
+            const listEl = document.getElementById('offer-file-list');
+            if (senderEl) {
+                senderEl.textContent = `${senderName} muốn gửi ${files.length} tệp cho bạn:`;
+            }
+            if (listEl) {
+                listEl.innerHTML = files.map(f => `
+                    <div class="flex items-center justify-between gap-2 py-1 border-b border-slate-200/60 dark:border-slate-700/60 last:border-b-0">
+                        <span class="truncate font-medium">${escapeHtml(f.name)}</span>
+                        <span class="text-slate-400 shrink-0">${formatBytes(f.size)}</span>
+                    </div>
+                `).join('');
+            }
+            openModal('incoming-offer-modal');
+        }
+
+        function respondIncomingOffer(accepted) {
+            if (!currentIncomingOffer) return;
+            const { conn, batchId } = currentIncomingOffer;
+            currentIncomingOffer = null;
+            closeModal('incoming-offer-modal');
+            if (conn && conn.open) {
+                conn.send({ type: 'FILE_OFFER_RESPONSE', batchId, accepted: Boolean(accepted) });
+            }
+        }
+
+        async function sendFilesToPeer(peerId, fileList, preserveRelativePath = false) {
+            const peerObj = activeConnections.get(peerId);
+            if (!peerObj || !peerObj.conn || !peerObj.conn.open) {
+                showToast('Kết nối tới thiết bị đã bị ngắt!', 'error');
+                return;
+            }
+
+            let filesToSend = Array.from(fileList);
+            let finalPreservePath = preserveRelativePath;
+            const totalRawBytes = filesToSend.reduce((acc, f) => acc + (f.size || 0), 0);
+
+            if (totalRawBytes > 250 * 1024 * 1024) {
+                showToast(`Gói dữ liệu lớn (${formatBytes(totalRawBytes)}): đang truyền theo lô nhịp nhàng.`, 'info');
+            }
+
+            const autoZipEnabled = Boolean(document.getElementById('toggle-auto-zip')?.checked);
+            if (autoZipEnabled && typeof JSZip !== 'undefined' && (preserveRelativePath || filesToSend.length > 1)) {
+                showToast(`Đang nén ${filesToSend.length} tệp thành .ZIP...`, 'info');
+                try {
+                    const zip = new JSZip();
+                    for (const file of filesToSend) {
+                        const entryPath = (preserveRelativePath && file.webkitRelativePath) ? file.webkitRelativePath : file.name;
+                        const buffer = await file.arrayBuffer();
+                        zip.file(entryPath, buffer);
+                        await new Promise(r => setTimeout(r, 0));
+                    }
+                    const zipBlob = await zip.generateAsync({
+                        type: 'blob',
+                        compression: 'DEFLATE',
+                        compressionOptions: { level: 6 }
+                    });
+                    const baseFolderName = (preserveRelativePath && filesToSend[0]?.webkitRelativePath)
+                        ? filesToSend[0].webkitRelativePath.split('/')[0]
+                        : `SwiftDrop_${Date.now()}`;
+                    const zipFile = new File([zipBlob], `${baseFolderName}.zip`, { type: 'application/zip' });
+                    filesToSend = [zipFile];
+                    finalPreservePath = false;
+                    addSessionLog(`Đã nén thành gói "${zipFile.name}" (${formatBytes(zipFile.size)})`, 'transfers');
+                } catch (err) {
+                    addSessionLog(`Nén .ZIP thất bại, gửi từng file riêng lẻ: ${err?.message || err}`, 'errors');
+                    showToast('Không thể nén .ZIP, sẽ gửi từng tệp trực tiếp.', 'info');
+                }
+            }
+
+            const conn = peerObj.conn;
+            const targetName = peerObj.info.name;
+            const batchId = `batch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+            const offerFiles = filesToSend.map(file => {
+                const rawName = (finalPreservePath && file.webkitRelativePath) ? file.webkitRelativePath : file.name;
+                const isApk = /\.apk$/i.test(rawName);
+                return {
+                    name: isApk ? `[APK] ${rawName}` : rawName,
+                    size: file.size,
+                    type: file.type || 'application/octet-stream'
+                };
+            });
+
+            const offerPromise = new Promise((resolve) => {
+                pendingOutgoingOffers.set(batchId, { resolve });
+                setTimeout(() => {
+                    if (pendingOutgoingOffers.has(batchId)) {
+                        pendingOutgoingOffers.delete(batchId);
+                        resolve(false);
+                    }
+                }, 45000);
+            });
+
+            conn.send({
+                type: 'FILE_OFFER',
+                batchId,
+                files: offerFiles
+            });
+            showToast(`Đang chờ ${targetName} xác nhận nhận file...`, 'info');
+
+            const isAccepted = await offerPromise;
+            if (!isAccepted) {
+                addSessionLog(`${targetName} đã từ chối hoặc hết thời gian xác nhận nhận tệp`, 'transfers');
+                showToast(`${targetName} chưa chấp nhận nhận tệp.`, 'error');
+                return;
+            }
+
+            filesToSend.forEach(file => {
+                const fileId = `file_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                const rawName = (finalPreservePath && file.webkitRelativePath) ? file.webkitRelativePath : file.name;
+                const displayName = /\.apk$/i.test(rawName) ? `[APK] ${rawName}` : rawName;
+
+                sentFilesCache.set(fileId, {
+                    peerId,
+                    file,
+                    preserveRelativePath: finalPreservePath
+                });
+                outgoingTransferStates.set(fileId, { paused: false, cancelled: false });
+                createTransferProgressUI(fileId, displayName, file.size, 'send', targetName);
+                sendQueue.push({ peerId, file, fileId, displayName });
+            });
+
+            processSendQueue();
+        }
+
+        function resendCachedFile(fileId) {
+            const cached = sentFilesCache.get(fileId);
+            if (!cached) {
+                showToast('Không tìm thấy dữ liệu tệp gốc để gửi lại', 'error');
+                return;
+            }
+            const targetId = activeConnections.has(cached.peerId) ? cached.peerId : getActiveTargetPeerId();
+            if (!targetId) {
+                showToast('Hãy ghép đôi với một thiết bị để gửi lại!', 'error');
+                return;
+            }
+            sendFilesToPeer(targetId, [cached.file], cached.preserveRelativePath);
+        }
+
+        async function processSendQueue() {
+            if (isProcessingQueue) return;
+            isProcessingQueue = true;
+
+            while (sendQueue.length > 0) {
+                const job = sendQueue.shift();
+                const peerObj = activeConnections.get(job.peerId);
+                if (!peerObj || !peerObj.conn || !peerObj.conn.open) {
+                    markTransferFailedUI(job.fileId, 'Mất kết nối');
+                    continue;
+                }
+
+                const conn = peerObj.conn;
+                const file = job.file;
+                const fileId = job.fileId;
+                const startTime = Date.now();
+
+                conn.send({
+                    type: 'FILE_META',
+                    fileId,
+                    name: job.displayName,
+                    size: file.size,
+                    mimeType: file.type || 'application/octet-stream'
+                });
+
+                let offset = 0;
+                let chunksInBatch = 0;
+                let wasCancelled = false;
+
+                while (offset < file.size) {
+                    const state = outgoingTransferStates.get(fileId);
+                    if (state && state.cancelled) {
+                        wasCancelled = true;
+                        break;
+                    }
+                    if (state && state.paused) {
+                        await new Promise(r => setTimeout(r, 120));
+                        continue;
+                    }
+
+                    const slice = file.slice(offset, offset + CHUNK_SIZE);
+                    const buf = await slice.arrayBuffer();
+                    conn.send({ type: 'FILE_CHUNK', fileId, chunk: buf });
+                    offset += buf.byteLength;
+                    chunksInBatch++;
+                    updateTransferProgressUI(fileId, offset, file.size, startTime);
+
+                    if (chunksInBatch >= BATCH_PACE_INTERVAL) {
+                        chunksInBatch = 0;
+                        await new Promise(r => setTimeout(r, 0));
+                    }
+                }
+
+                if (!wasCancelled) {
+                    conn.send({ type: 'FILE_END', fileId });
+                    completeTransferProgressUI(fileId, job.displayName, null, file.type);
+                    addSessionLog(`Đã gửi xong "${job.displayName}" tới ${peerObj.info.name}`, 'transfers');
+                }
+            }
+
+            isProcessingQueue = false;
+        }
+
+        function createTransferProgressUI(id, fileName, totalSize, direction, peerName) {
+            const emptyPlaceholder = document.getElementById('empty-transfer-placeholder');
+            if (emptyPlaceholder) emptyPlaceholder.remove();
+
+            const list = document.getElementById('transfer-list');
+            const item = document.createElement('div');
+            item.id = `transfer_${id}`;
+            item.dataset.direction = direction;
+            item.dataset.searchText = `${fileName} ${peerName}`.toLowerCase();
+            item.className = 'p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 flex flex-col gap-2';
+
+            const isApk = /\[APK\]|\.apk$/i.test(fileName);
+            const controlsHtml = direction === 'send'
+                ? `<div class="flex items-center gap-1" id="controls_${id}">
+                       <button type="button" onclick="togglePauseOutgoing('${escapeJsString(id)}')" id="pause_btn_${id}" title="Tạm dừng / Tiếp tục" class="min-h-[32px] min-w-[32px] p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500 flex items-center justify-center">
+                           <i data-lucide="pause" class="w-3.5 h-3.5"></i>
+                       </button>
+                       <button type="button" onclick="cancelOutgoingTransfer('${escapeJsString(id)}')" title="Hủy truyền" class="min-h-[32px] min-w-[32px] p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-rose-500 flex items-center justify-center">
+                           <i data-lucide="x-circle" class="w-3.5 h-3.5"></i>
+                       </button>
+                   </div>`
+                : '';
+
+            item.innerHTML = `
+                <div class="flex items-center justify-between gap-2">
+                    <div class="overflow-hidden">
+                        <p class="font-semibold text-xs truncate flex items-center gap-1.5">
+                            ${isApk ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold shrink-0">APK</span>' : ''}
+                            <span class="truncate">${escapeHtml(fileName)}</span>
+                        </p>
+                        <p class="text-[11px] text-slate-400">${direction === 'send' ? 'Gửi tới' : 'Nhận từ'} ${escapeHtml(peerName)} • ${formatBytes(totalSize)}</p>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        ${controlsHtml}
+                        <div id="action_${id}" class="text-xs font-mono text-blue-500">0%</div>
+                    </div>
+                </div>
+                <div class="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <div id="bar_${id}" class="h-full bg-blue-600 transition-all duration-150" style="width: 0%"></div>
+                </div>
+            `;
+            list.prepend(item);
+            filterTransferItems();
+            lucide.createIcons();
+        }
+
+        function togglePauseOutgoing(fileId) {
+            const st = outgoingTransferStates.get(fileId);
+            if (!st || st.cancelled) return;
+            st.paused = !st.paused;
+            const btn = document.getElementById(`pause_btn_${fileId}`);
+            if (btn) {
+                btn.innerHTML = `<i data-lucide="${st.paused ? 'play' : 'pause'}" class="w-3.5 h-3.5"></i>`;
+                lucide.createIcons();
+            }
+            showToast(st.paused ? 'Đã tạm dừng gửi tệp' : 'Đã tiếp tục gửi tệp', 'info');
+        }
+
+        function cancelOutgoingTransfer(fileId) {
+            const st = outgoingTransferStates.get(fileId);
+            if (!st) return;
+            st.cancelled = true;
+            st.paused = false;
+            const item = document.getElementById(`transfer_${fileId}`);
+            if (item) item.dataset.completed = 'true';
+            const ctrl = document.getElementById(`controls_${fileId}`);
+            if (ctrl) ctrl.remove();
+            const actionEl = document.getElementById(`action_${fileId}`);
+            if (actionEl) {
+                actionEl.innerHTML = `
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-xs font-semibold text-rose-500">Đã hủy</span>
+                        <button type="button" onclick="resendCachedFile('${escapeJsString(fileId)}')" class="min-h-[30px] px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[11px] font-medium">Gửi lại</button>
+                    </div>
+                `;
+            }
+            showToast('Đã hủy truyền tệp', 'info');
+        }
+
+        function markTransferFailedUI(fileId, reasonText) {
+            const item = document.getElementById(`transfer_${fileId}`);
+            if (item) item.dataset.completed = 'true';
+            const ctrl = document.getElementById(`controls_${fileId}`);
+            if (ctrl) ctrl.remove();
+            const actionEl = document.getElementById(`action_${fileId}`);
+            if (actionEl) {
+                actionEl.innerHTML = `<span class="text-xs font-semibold text-rose-500">${escapeHtml(reasonText)}</span>`;
+            }
+        }
+
+        function updateTransferProgressUI(id, doneBytes, totalSize, startTime) {
+            const pct = totalSize > 0 ? Math.min(100, Math.round((doneBytes / totalSize) * 100)) : 100;
+            const bar = document.getElementById(`bar_${id}`);
+            const actionEl = document.getElementById(`action_${id}`);
+            const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
+            const speed = formatBytes(doneBytes / elapsedSec) + '/s';
+            if (bar) bar.style.width = `${pct}%`;
+            if (actionEl) actionEl.textContent = `${pct}% (${speed})`;
+        }
+
+        function completeTransferProgressUI(id, fileName, downloadUrl, mimeType) {
+            const item = document.getElementById(`transfer_${id}`);
+            if (item) item.dataset.completed = 'true';
+            const ctrl = document.getElementById(`controls_${id}`);
+            if (ctrl) ctrl.remove();
+
+            const bar = document.getElementById(`bar_${id}`);
+            if (bar) {
+                bar.style.width = '100%';
+                bar.classList.remove('bg-blue-600');
+                bar.classList.add('bg-emerald-500');
+            }
+
+            const actionEl = document.getElementById(`action_${id}`);
+            if (!actionEl) return;
+
+            if (downloadUrl) {
+                const isMediaOrDoc =
+                    /^(image|video|audio)\//i.test(mimeType || '') ||
+                    /pdf/i.test(mimeType || '') ||
+                    /^(text\/|application\/json)/i.test(mimeType || '') ||
+                    /\.(png|jpe?g|gif|webp|mp4|webm|mov|mp3|wav|ogg|pdf|txt|json|log|md|csv)$/i.test(fileName);
+
+                const previewBtn = isMediaOrDoc
+                    ? `<button type="button" onclick="openMediaPreview('${escapeJsString(id)}')" class="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 mr-1">
+                           <i data-lucide="eye" class="w-3.5 h-3.5"></i> Xem
+                       </button>`
+                    : '';
+
+                actionEl.innerHTML = `
+                    <div class="flex items-center justify-end">
+                        ${previewBtn}
+                        <a href="${downloadUrl}" download="${escapeHtml(fileName)}" class="min-h-[34px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1">
+                            <i data-lucide="download" class="w-3.5 h-3.5"></i> Tải về
+                        </a>
+                    </div>
+                `;
+            } else {
+                const resendBtn = sentFilesCache.has(id)
+                    ? `<button type="button" onclick="resendCachedFile('${escapeJsString(id)}')" class="min-h-[30px] px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-blue-500/20 text-[11px] font-medium inline-flex items-center gap-1">
+                           <i data-lucide="rotate-ccw" class="w-3 h-3"></i> Gửi lại
+                       </button>`
+                    : '';
+                actionEl.innerHTML = `
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-xs font-semibold text-emerald-500">Đã gửi</span>
+                        ${resendBtn}
+                    </div>
+                `;
+            }
+            lucide.createIcons();
+        }
+
+        function filterTransferItems() {
+            const list = document.getElementById('transfer-list');
+            if (!list) return;
+            const query = (document.getElementById('transfer-search-input')?.value || '').trim().toLowerCase();
+            const filterVal = document.getElementById('transfer-filter-select')?.value || 'all';
+
+            Array.from(list.children).forEach(el => {
+                if (!el.dataset || !el.dataset.direction) return;
+                const dir = el.dataset.direction;
+                const text = el.dataset.searchText || '';
+                const matchFilter = filterVal === 'all' || dir === filterVal;
+                const matchQuery = !query || text.includes(query);
+                el.classList.toggle('hidden', !(matchFilter && matchQuery));
+            });
+        }
+
+        async function openMediaPreview(fileId) {
+            const media = receivedMediaUrls.get(fileId);
+            if (!media) return;
+            document.getElementById('preview-title').textContent = media.name;
+            const dlBtn = document.getElementById('preview-download-btn');
+            dlBtn.href = media.url;
+            dlBtn.download = media.name;
+
+            const body = document.getElementById('preview-body');
+            if (/^video\//i.test(media.mimeType) || /\.(mp4|webm|mov)$/i.test(media.name)) {
+                body.innerHTML = `<video src="${media.url}" controls autoplay class="max-h-[62vh] rounded-xl"></video>`;
+            } else if (/^audio\//i.test(media.mimeType) || /\.(mp3|wav|ogg)$/i.test(media.name)) {
+                body.innerHTML = `<div class="w-full p-6 flex flex-col items-center gap-3"><i data-lucide="music" class="w-10 h-10 text-blue-500"></i><audio src="${media.url}" controls autoplay class="w-full max-w-md"></audio></div>`;
+            } else if (/pdf/i.test(media.mimeType) || /\.pdf$/i.test(media.name)) {
+                body.innerHTML = `<iframe src="${media.url}" class="w-full h-[62vh] rounded-xl bg-white"></iframe>`;
+            } else if (/^(text\/|application\/json)/i.test(media.mimeType) || /\.(txt|json|log|md|csv)$/i.test(media.name)) {
+                try {
+                    const textContent = await (await fetch(media.url)).text();
+                    body.innerHTML = `<pre class="w-full max-h-[62vh] overflow-auto text-left text-xs font-mono p-4 rounded-xl bg-white dark:bg-slate-900 whitespace-pre-wrap">${escapeHtml(textContent.slice(0, 60000))}</pre>`;
+                } catch (e) {
+                    body.innerHTML = `<p class="text-xs text-slate-400">Không thể đọc nội dung văn bản để xem trước.</p>`;
+                }
+            } else {
+                body.innerHTML = `<img src="${media.url}" alt="${escapeHtml(media.name)}" class="max-h-[62vh] object-contain rounded-xl">`;
+            }
+            openModal('preview-modal');
+            lucide.createIcons();
+        }
+
+        function clearCompletedTransfers() {
+            const list = document.getElementById('transfer-list');
+            if (!list) return;
+            Array.from(list.children).forEach(el => {
+                if (el.dataset.completed === 'true') el.remove();
+            });
+            if (list.children.length === 0) {
+                list.innerHTML = '<p id="empty-transfer-placeholder" class="text-xs text-slate-400 text-center py-4">Chưa có tệp hoặc tin nhắn nào trong phiên này.</p>';
+            }
+        }
+
+        // --- Văn bản nhanh, Mục ghim & Ghi chú chung ---
+        function sendQuickText() {
+            const input = document.getElementById('quick-text-input');
+            const text = (input?.value || '').trim();
+            if (!text) return;
+            const targetId = getActiveTargetPeerId();
+            if (!targetId) {
+                showToast('Hãy ghép đôi với một thiết bị trước!', 'error');
+                return;
+            }
+            const peerObj = activeConnections.get(targetId);
+            if (!peerObj || !peerObj.conn || !peerObj.conn.open) {
+                showToast('Thiết bị chưa sẵn sàng nhận tin nhắn', 'error');
+                return;
+            }
+            peerObj.conn.send({ type: 'TEXT_MESSAGE', text });
+            appendTextMessageItem(peerObj.info.name, text, 'send');
+            addSessionLog(`Gửi tin nhắn/link tới ${peerObj.info.name}`, 'transfers');
+            input.value = '';
+        }
+
+        function copyQuickTextInput() {
+            const val = (document.getElementById('quick-text-input')?.value || '').trim();
+            if (!val) {
+                showToast('Ô văn bản đang trống', 'info');
+                return;
+            }
+            copyText(val);
+        }
+
+        function pinQuickTextInput() {
+            const val = (document.getElementById('quick-text-input')?.value || '').trim();
+            if (!val) {
+                showToast('Nhập nội dung cần ghim trước!', 'info');
+                return;
+            }
+            const label = val.length > 20 ? val.slice(0, 20) + '…' : val;
+            pinnedSnippets.unshift({ label, text: val });
+            if (pinnedSnippets.length > 12) pinnedSnippets.pop();
+            try {
+                localStorage.setItem(STORAGE_SNIPPETS_KEY, JSON.stringify(pinnedSnippets));
+            } catch (e) {}
+            renderPinnedSnippets();
+            showToast('Đã ghim nhanh nội dung!', 'success');
+        }
+
+        function renderPinnedSnippets() {
+            const container = document.getElementById('pinned-snippets-list');
+            if (!container) return;
+            if (!pinnedSnippets || pinnedSnippets.length === 0) {
+                container.innerHTML = '<span class="text-xs text-slate-400">Chưa có mục ghim nào.</span>';
+                return;
+            }
+            container.innerHTML = pinnedSnippets.map((item, idx) => `
+                <div class="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs min-h-[34px]">
+                    <button type="button" onclick="sendPinnedSnippet(${idx})" title="${escapeHtml(item.text)}" class="font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1">
+                        <i data-lucide="send" class="w-3 h-3"></i>
+                        <span>${escapeHtml(item.label)}</span>
+                    </button>
+                    <button type="button" onclick="removePinnedSnippet(${idx})" title="Xóa ghim" class="text-slate-400 hover:text-rose-500 p-0.5">
+                        <i data-lucide="x" class="w-3 h-3"></i>
+                    </button>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        function sendPinnedSnippet(idx) {
+            const item = pinnedSnippets[idx];
+            if (!item || !item.text) return;
+            const targetId = getActiveTargetPeerId();
+            if (!targetId) {
+                showToast('Hãy ghép đôi với một thiết bị trước!', 'error');
+                return;
+            }
+            const peerObj = activeConnections.get(targetId);
+            if (!peerObj || !peerObj.conn || !peerObj.conn.open) {
+                showToast('Thiết bị chưa sẵn sàng nhận', 'error');
+                return;
+            }
+            peerObj.conn.send({ type: 'TEXT_MESSAGE', text: item.text });
+            appendTextMessageItem(peerObj.info.name, item.text, 'send');
+            addSessionLog(`Gửi mục ghim "${item.label}" tới ${peerObj.info.name}`, 'transfers');
+            showToast(`Đã gửi "${item.label}"`, 'success');
+        }
+
+        function removePinnedSnippet(idx) {
+            pinnedSnippets.splice(idx, 1);
+            try {
+                localStorage.setItem(STORAGE_SNIPPETS_KEY, JSON.stringify(pinnedSnippets));
+            } catch (e) {}
+            renderPinnedSnippets();
+        }
+
+        function appendTextMessageItem(peerName, text, direction) {
+            const emptyPlaceholder = document.getElementById('empty-transfer-placeholder');
+            if (emptyPlaceholder) emptyPlaceholder.remove();
+
+            const list = document.getElementById('transfer-list');
+            const item = document.createElement('div');
+            item.dataset.completed = 'true';
+            item.dataset.direction = 'text';
+            item.dataset.searchText = `${text} ${peerName}`.toLowerCase();
+            item.className = 'p-3 rounded-2xl bg-indigo-500/10 border border-indigo-500/25 flex items-start justify-between gap-2';
+            item.innerHTML = `
+                <div class="overflow-hidden">
+                    <p class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">${direction === 'send' ? 'Gửi tới' : 'Nhận từ'} ${escapeHtml(peerName)}</p>
+                    <p class="text-xs break-all mt-0.5">${escapeHtml(text)}</p>
+                </div>
+                <button type="button" onclick="copyText('${escapeJsString(text)}')" class="min-h-[32px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs shrink-0">Copy</button>
+            `;
+            list.prepend(item);
+            filterTransferItems();
+        }
+
+        function syncSharedNote() {
+            if (isApplyingRemoteNote) return;
+            const val = document.getElementById('shared-note-box')?.value ?? '';
+            activeConnections.forEach(({ conn }) => {
+                if (conn && conn.open) {
+                    conn.send({ type: 'SHARED_NOTE', text: val });
+                }
+            });
+        }
+
+        function copySharedNote() {
+            const val = document.getElementById('shared-note-box')?.value || '';
+            if (!val.trim()) {
+                showToast('Ghi chú chung đang trống', 'info');
+                return;
+            }
+            copyText(val);
+        }
+
+        // --- Mã QR & Quét QR bằng Camera ---
+        function openQrModal() {
+            const container = document.getElementById('qr-code-container');
+            container.innerHTML = '';
+            if (typeof QRCode !== 'undefined' && myPeerId) {
+                try {
+                    new QRCode(container, { text: myPeerId, width: 164, height: 164 });
+                } catch (e) {
+                    container.innerHTML = `<span class="font-mono text-sm text-slate-900">${escapeHtml(myPeerId)}</span>`;
+                }
+            } else {
+                container.innerHTML = `<span class="font-mono text-sm text-slate-900">${escapeHtml(myPeerId)}</span>`;
+            }
+            document.getElementById('qr-peer-label').textContent = `Mã ID: ${myPeerId}`;
+            openModal('qr-modal');
+            lucide.createIcons();
+        }
+
+        async function openQrScannerModal() {
+            openModal('qr-scanner-modal');
+            lucide.createIcons();
+            const statusEl = document.getElementById('qr-scanner-status');
+            const video = document.getElementById('qr-scanner-video');
+
+            if ('BarcodeDetector' in window) {
+                try {
+                    qrDetector = new BarcodeDetector({ formats: ['qr_code'] });
+                } catch (e) {
+                    qrDetector = null;
+                }
+            }
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                if (statusEl) statusEl.textContent = 'Trình duyệt không hỗ trợ camera — hãy nhập mã ID thủ công bên dưới.';
+                return;
+            }
+
+            try {
+                qrStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: 'environment' } },
+                    audio: false
+                });
+                video.srcObject = qrStream;
+                await video.play();
+                if (statusEl) statusEl.textContent = 'Đưa mã QR của thiết bị khác vào khung camera...';
+                scanQrFrameLoop();
+            } catch (err) {
+                addSessionLog(`Không thể mở camera quét QR: ${err?.message || err}`, 'errors');
+                if (statusEl) statusEl.textContent = 'Không có quyền camera hoặc không tìm thấy camera — hãy nhập mã ID bên dưới.';
+            }
+        }
+
+        function scanQrFrameLoop() {
+            const video = document.getElementById('qr-scanner-video');
+            const canvas = document.getElementById('qr-scanner-canvas');
+            const modal = document.getElementById('qr-scanner-modal');
+            if (!video || !canvas || !modal || modal.classList.contains('hidden')) return;
+
+            const handleDecodedCode = (rawVal) => {
+                const decoded = (rawVal || '').trim();
+                if (!decoded) return;
+                closeQrScannerModal();
+                const manualInput = document.getElementById('manual-peer-id-input');
+                if (manualInput) manualInput.value = decoded;
+                showToast(`Đã quét mã QR: ${decoded}`, 'success');
+                connectToPeer(decoded, null);
+            };
+
+            const tick = async () => {
+                if (!qrStream || video.readyState < 2) {
+                    qrScanRafId = requestAnimationFrame(tick);
+                    return;
+                }
+
+                if (qrDetector) {
+                    try {
+                        const barcodes = await qrDetector.detect(video);
+                        if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
+                            handleDecodedCode(barcodes[0].rawValue);
+                            return;
+                        }
+                    } catch (e) {}
+                }
+
+                if (typeof jsQR !== 'undefined') {
+                    const w = video.videoWidth;
+                    const h = video.videoHeight;
+                    if (w && h) {
+                        canvas.width = w;
+                        canvas.height = h;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(video, 0, 0, w, h);
+                        const imgData = ctx.getImageData(0, 0, w, h);
+                        const code = jsQR(imgData.data, imgData.width, imgData.height);
+                        if (code && code.data) {
+                            handleDecodedCode(code.data);
+                            return;
+                        }
+                    }
+                }
+
+                qrScanRafId = requestAnimationFrame(tick);
+            };
+
+            qrScanRafId = requestAnimationFrame(tick);
+        }
+
+        function connectFromScannerFallback() {
+            const input = document.getElementById('qr-manual-fallback-input');
+            const targetId = (input?.value || '').trim();
+            if (!targetId) {
+                showToast('Vui lòng nhập mã ID thiết bị!', 'error');
+                return;
+            }
+            closeQrScannerModal();
+            connectToPeer(targetId, null);
+        }
+
+        function closeQrScannerModal() {
+            if (qrScanRafId) {
+                cancelAnimationFrame(qrScanRafId);
+                qrScanRafId = null;
+            }
+            if (qrStream) {
+                qrStream.getTracks().forEach(track => track.stop());
+                qrStream = null;
+            }
+            const video = document.getElementById('qr-scanner-video');
+            if (video) video.srcObject = null;
+            closeModal('qr-scanner-modal');
+        }
+
+        // --- Khởi chạy ứng dụng ---
+        window.addEventListener('DOMContentLoaded', () => {
+            detectPlatform();
+            loadPersistedData();
+
+            let savedName = '';
+            try {
+                savedName = (localStorage.getItem(STORAGE_NAME_KEY) || '').trim();
+            } catch (e) {}
+            myDeviceInfo.name = savedName || generateRandomName();
+            document.getElementById('my-device-name-text').textContent = myDeviceInfo.name;
+
+            initPeerJS();
+            renderNearbyDevices();
+            renderConnectedPeers();
+            lucide.createIcons();
+        });
+    </script>
+</body>
+</html>
